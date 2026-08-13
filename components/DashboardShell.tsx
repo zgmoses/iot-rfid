@@ -7,6 +7,7 @@ import {
   Cpu,
   CreditCard,
   LayoutDashboard,
+  LogOut,
   Menu,
   ScanLine,
   Settings,
@@ -14,9 +15,12 @@ import {
   X,
 } from "lucide-react";
 
+import { signOut } from "firebase/auth";
+
+import { auth } from "@/lib/firebase-auth";
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
 // ============================================================
@@ -125,6 +129,14 @@ interface DashboardShellProps {
 
 export default function DashboardShell({ children }: DashboardShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
+
+  async function handleLogout() {
+    await signOut(auth);
+
+    router.replace("/login");
+    router.refresh();
+  }
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -289,6 +301,16 @@ export default function DashboardShell({ children }: DashboardShellProps) {
               </div>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="mt-3 flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold text-[#d0deeb] transition hover:bg-white/10 hover:text-white"
+          >
+            <LogOut size={18} className="text-[#86a4bf]" />
+
+            <span>Keluar</span>
+          </button>
         </div>
       </aside>
 
