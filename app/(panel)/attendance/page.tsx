@@ -3,24 +3,49 @@
 import {
   CalendarDays,
   CheckCircle2,
+  CircleAlert,
   Clock3,
   LogIn,
   LogOut,
+  Pencil,
+  Plus,
   RotateCcw,
   Search,
   Timer,
+  Trash2,
   UserRound,
+  X,
 } from "lucide-react";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
-import type { AttendanceRecord } from "@/types/rfid";
+import type {
+  AttendancePermission,
+  AttendancePermissionType,
+  AttendanceRecord,
+  Employee,
+} from "@/types/rfid";
 
 // ============================================================
 // TYPES
 // ============================================================
 
 type StatusFilter = "all" | "checked_in" | "completed" | "late";
+
+type PermissionSort = "newest" | "oldest" | "name_asc" | "name_desc";
+
+type PermissionForm = {
+  employeeId: string;
+  dateKey: string;
+  type: AttendancePermissionType;
+  reason: string;
+};
 
 // ============================================================
 // DATE HELPERS
@@ -105,6 +130,35 @@ function getTodayKey() {
   const day = parts.find((part) => part.type === "day")?.value;
 
   return `${year}-${month}-${day}`;
+}
+
+// ============================================================
+// PERMISSION HELPERS
+// ============================================================
+
+function createEmptyPermissionForm(): PermissionForm {
+  return {
+    employeeId: "",
+    dateKey: getTodayKey(),
+    type: "absent",
+    reason: "",
+  };
+}
+
+// ============================================================
+
+function getPermissionTypeLabel(type: AttendancePermissionType) {
+  if (type === "late") {
+    return "IZIN TERLAMBAT";
+  }
+
+  return "IZIN TIDAK MASUK";
+}
+
+// ============================================================
+
+function getPermissionMatchKey(employeeId: string, dateKey: string) {
+  return `${employeeId}::${dateKey}`;
 }
 
 // ============================================================
@@ -316,13 +370,47 @@ function getCheckInStatusLabel(item: AttendanceRecord) {
 export default function AttendancePage() {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
 
+  const [permissions, setPermissions] = useState<AttendancePermission[]>([]);
+
+  const [permissionSearch, setPermissionSearch] = useState("");
+
+  const [permissionDateFilter, setPermissionDateFilter] = useState("");
+
+  const [permissionSort, setPermissionSort] =
+    useState<PermissionSort>("newest");
+
+  const [employees, setEmployees] = useState<Employee[]>([]);
+
   const [loading, setLoading] = useState(true);
+
+  const [permissionLoading, setPermissionLoading] = useState(true);
 
   const [search, setSearch] = useState("");
 
   const [dateFilter, setDateFilter] = useState("");
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  // ==========================================================
+  // PERMISSION MODAL
+  // ==========================================================
+
+  const [permissionModalOpen, setPermissionModalOpen] = useState(false);
+
+  const [editingPermission, setEditingPermission] =
+    useState<AttendancePermission | null>(null);
+
+  const [permissionForm, setPermissionForm] = useState<PermissionForm>(() =>
+    createEmptyPermissionForm(),
+  );
+
+  const [permissionFormError, setPermissionFormError] = useState("");
+
+  const [savingPermission, setSavingPermission] = useState(false);
+
+  const [deletingPermissionId, setDeletingPermissionId] = useState<
+    string | null
+  >(null);
 
   const todayKey = getTodayKey();
 
@@ -347,6 +435,52 @@ export default function AttendancePage() {
   }, []);
 
   // ==========================================================
+  // LOAD PERMISSIONS
+  // ==========================================================
+
+  const loadPermissions = useCallback(async () => {
+    try {
+      const response = await fetch("/api/attendance/permissions", {
+        cache: "no-store",
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message ?? "Gagal mengambil data izin.");
+      }
+
+      setPermissions(data.permissions ?? []);
+    } catch (error) {
+      console.error("[ATTENDANCE PERMISSIONS]", error);
+    } finally {
+      setPermissionLoading(false);
+    }
+  }, []);
+
+  // ==========================================================
+  // LOAD EMPLOYEES
+  // ==========================================================
+
+  const loadEmployees = useCallback(async () => {
+    try {
+      const response = await fetch("/api/employees", {
+        cache: "no-store",
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message ?? "Gagal mengambil data karyawan.");
+      }
+
+      setEmployees(data.employees ?? []);
+    } catch (error) {
+      console.error("[ATTENDANCE EMPLOYEES]", error);
+    }
+  }, []);
+
+  // ==========================================================
   // POLLING
   // ==========================================================
 
@@ -359,6 +493,16 @@ export default function AttendancePage() {
 
     return () => window.clearInterval(interval);
   }, [loadAttendance]);
+
+  // ==========================================================
+  // LOAD PERMISSION DATA
+  // ==========================================================
+
+  useEffect(() => {
+    void loadPermissions();
+
+    void loadEmployees();
+  }, [loadPermissions, loadEmployees]);
 
   // ==========================================================
   // TODAY
@@ -395,6 +539,92 @@ export default function AttendancePage() {
     () => todayAttendance.filter((item) => isLate(item)).length,
     [todayAttendance],
   );
+
+  // ==========================================================
+  // ACTIVE EMPLOYEES
+  // ==========================================================
+
+  const activeEmployees = useMemo(() => {
+    return employees
+      .filter((employee) => employee.status === "active")
+      .sort((a, b) => a.name.localeCompare(b.name, "id-ID"));
+  }, [employees]);
+
+  // ==========================================================
+  // SORTED PERMISSIONS
+  // ==========================================================
+
+  const filteredPermissions = useMemo(() => {
+    const normalizedSearch = permissionSearch.trim().toLowerCase();
+
+    const result = permissions.filter((permission) => {
+      // ======================================================
+      // SEARCH
+      // ======================================================
+
+      const matchesSearch =
+        !normalizedSearch ||
+        permission.employeeName.toLowerCase().includes(normalizedSearch) ||
+        permission.employeeCode.toLowerCase().includes(normalizedSearch) ||
+        permission.department.toLowerCase().includes(normalizedSearch) ||
+        permission.reason.toLowerCase().includes(normalizedSearch);
+
+      // ======================================================
+      // DATE
+      // ======================================================
+
+      const matchesDate =
+        !permissionDateFilter || permission.dateKey === permissionDateFilter;
+
+      return matchesSearch && matchesDate;
+    });
+
+    // ========================================================
+    // SORT
+    // ========================================================
+
+    return [...result].sort((a, b) => {
+      switch (permissionSort) {
+        case "oldest":
+          return a.dateKey.localeCompare(b.dateKey);
+
+        case "name_asc":
+          return a.employeeName.localeCompare(b.employeeName, "id-ID");
+
+        case "name_desc":
+          return b.employeeName.localeCompare(a.employeeName, "id-ID");
+
+        case "newest":
+        default:
+          return b.dateKey.localeCompare(a.dateKey);
+      }
+    });
+  }, [permissions, permissionSearch, permissionDateFilter, permissionSort]);
+
+  const hasPermissionFilter =
+    permissionSearch.trim() !== "" ||
+    permissionDateFilter !== "" ||
+    permissionSort !== "newest";
+
+  function resetPermissionFilter() {
+    setPermissionSearch("");
+    setPermissionDateFilter("");
+    setPermissionSort("newest");
+  }
+
+  // ==========================================================
+  // LATE PERMISSION LOOKUP
+  // ==========================================================
+
+  const latePermissionKeys = useMemo(() => {
+    return new Set(
+      permissions
+        .filter((permission) => permission.type === "late")
+        .map((permission) =>
+          getPermissionMatchKey(permission.employeeId, permission.dateKey),
+        ),
+    );
+  }, [permissions]);
 
   // ==========================================================
   // FILTER
@@ -451,6 +681,175 @@ export default function AttendancePage() {
   }
 
   // ==========================================================
+  // OPEN CREATE PERMISSION
+  // ==========================================================
+
+  function openCreatePermission() {
+    setEditingPermission(null);
+
+    setPermissionForm(createEmptyPermissionForm());
+
+    setPermissionFormError("");
+
+    setPermissionModalOpen(true);
+  }
+
+  // ==========================================================
+  // OPEN EDIT PERMISSION
+  // ==========================================================
+
+  function openEditPermission(permission: AttendancePermission) {
+    setEditingPermission(permission);
+
+    setPermissionForm({
+      employeeId: permission.employeeId,
+      dateKey: permission.dateKey,
+      type: permission.type,
+      reason: permission.reason,
+    });
+
+    setPermissionFormError("");
+
+    setPermissionModalOpen(true);
+  }
+
+  // ==========================================================
+  // CLOSE PERMISSION MODAL
+  // ==========================================================
+
+  function closePermissionModal() {
+    if (savingPermission) {
+      return;
+    }
+
+    setPermissionModalOpen(false);
+
+    setEditingPermission(null);
+
+    setPermissionForm(createEmptyPermissionForm());
+
+    setPermissionFormError("");
+  }
+
+  // ==========================================================
+  // SAVE PERMISSION
+  // ==========================================================
+
+  async function handlePermissionSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    setPermissionFormError("");
+
+    if (!permissionForm.employeeId) {
+      setPermissionFormError("Karyawan wajib dipilih.");
+
+      return;
+    }
+
+    if (!permissionForm.dateKey) {
+      setPermissionFormError("Tanggal izin wajib dipilih.");
+
+      return;
+    }
+
+    if (permissionForm.reason.trim().length < 3) {
+      setPermissionFormError("Alasan izin minimal 3 karakter.");
+
+      return;
+    }
+
+    setSavingPermission(true);
+
+    try {
+      const endpoint = editingPermission
+        ? `/api/attendance/permissions/${editingPermission.id}`
+        : "/api/attendance/permissions";
+
+      const method = editingPermission ? "PATCH" : "POST";
+
+      const response = await fetch(endpoint, {
+        method,
+
+        headers: {
+          "Content-Type": "application/json",
+        },
+
+        body: JSON.stringify({
+          employeeId: permissionForm.employeeId,
+
+          dateKey: permissionForm.dateKey,
+
+          type: permissionForm.type,
+
+          reason: permissionForm.reason.trim(),
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message ?? "Gagal menyimpan izin.");
+      }
+
+      await loadPermissions();
+
+      setPermissionModalOpen(false);
+
+      setEditingPermission(null);
+
+      setPermissionForm(createEmptyPermissionForm());
+
+      setPermissionFormError("");
+    } catch (error) {
+      setPermissionFormError(
+        error instanceof Error ? error.message : "Gagal menyimpan izin.",
+      );
+    } finally {
+      setSavingPermission(false);
+    }
+  }
+
+  // ==========================================================
+  // DELETE PERMISSION
+  // ==========================================================
+
+  async function handleDeletePermission(permission: AttendancePermission) {
+    const confirmed = window.confirm(
+      `Hapus catatan ${getPermissionTypeLabel(
+        permission.type,
+      ).toLowerCase()} milik ${permission.employeeName}?`,
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setDeletingPermissionId(permission.id);
+
+    try {
+      const response = await fetch(
+        `/api/attendance/permissions/${permission.id}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message ?? "Gagal menghapus izin.");
+      }
+
+      await loadPermissions();
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Gagal menghapus izin.",
+      );
+    } finally {
+      setDeletingPermissionId(null);
+    }
+  }
+  // ==========================================================
   // UI
   // ==========================================================
 
@@ -460,10 +859,19 @@ export default function AttendancePage() {
       {/* INTRO */}
       {/* ===================================================== */}
 
-      <div>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-2xl text-sm leading-6 text-[#52657a]">
-          Pantau jam masuk dan jam pulang karyawan berdasarkan scan kartu RFID.
+          Pantau jam masuk, jam pulang, serta catatan izin karyawan.
         </p>
+
+        <button
+          type="button"
+          onClick={openCreatePermission}
+          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[#007BFF] px-5 text-sm font-black text-white shadow-[0_8px_24px_rgba(0,123,255,0.20)] transition hover:bg-[#006ee6] sm:w-auto"
+        >
+          <Plus size={17} />
+          Catat Izin
+        </button>
       </div>
 
       {/* ===================================================== */}
@@ -531,6 +939,197 @@ export default function AttendancePage() {
           <p className="mt-1 text-xs font-bold text-[#8291a4]">Sudah pulang</p>
         </article>
       </div>
+
+      {/* ===================================================== */}
+      {/* PERMISSIONS */}
+      {/* ===================================================== */}
+
+      <section className="mt-6 overflow-hidden rounded-[28px] border border-[#dce6f1] bg-white shadow-[0_12px_40px_rgba(30,64,100,0.04)]">
+        {/* PERMISSION HEADER */}
+
+        <div className="border-b border-[#edf2f7] p-5 sm:p-6">
+          <div className="flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
+            <div>
+              <h2 className="text-lg font-black tracking-[-0.03em] text-[#101828]">
+                Catatan Izin
+              </h2>
+
+              <p className="mt-1 text-xs text-[#8291a4]">
+                {permissionLoading
+                  ? "Memuat data..."
+                  : `${filteredPermissions.length} dari ${permissions.length} catatan izin`}
+              </p>
+            </div>
+
+            {/* FILTER */}
+
+            <div className="flex w-full flex-col gap-3 md:flex-row xl:w-auto">
+              {/* SEARCH */}
+
+              <div className="relative w-full md:min-w-[250px] xl:w-72">
+                <Search
+                  size={17}
+                  className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#007BFF]"
+                />
+
+                <input
+                  type="search"
+                  value={permissionSearch}
+                  onChange={(event) => setPermissionSearch(event.target.value)}
+                  placeholder="Cari karyawan..."
+                  className="h-11 w-full rounded-2xl border border-[#dce6f1] bg-[#f7fafd] pl-11 pr-4 text-sm font-medium text-[#172033] outline-none transition placeholder:text-[#94a3b8] focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10"
+                />
+              </div>
+
+              {/* DATE */}
+
+              <input
+                type="date"
+                value={permissionDateFilter}
+                onChange={(event) =>
+                  setPermissionDateFilter(event.target.value)
+                }
+                className="h-11 rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 text-sm font-semibold text-[#52657a] outline-none transition focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10"
+              />
+
+              {/* SORT */}
+
+              <select
+                value={permissionSort}
+                onChange={(event) =>
+                  setPermissionSort(event.target.value as PermissionSort)
+                }
+                className="h-11 rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 text-sm font-semibold text-[#52657a] outline-none transition focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10"
+              >
+                <option value="newest">Terbaru</option>
+                <option value="oldest">Terlama</option>
+                <option value="name_asc">Nama A - Z</option>
+                <option value="name_desc">Nama Z - A</option>
+              </select>
+
+              {hasPermissionFilter && (
+                <button
+                  type="button"
+                  onClick={resetPermissionFilter}
+                  className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-2xl border border-[#dce6f1] bg-white px-4 text-sm font-bold text-[#64748b] transition hover:border-[#007BFF] hover:bg-[#eaf4ff] hover:text-[#007BFF]"
+                >
+                  <RotateCcw size={15} />
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {permissionLoading ? (
+          <div className="p-8 text-center text-sm font-semibold text-[#8291a4]">
+            Memuat catatan izin...
+          </div>
+        ) : filteredPermissions.length === 0 ? (
+          <div className="flex min-h-48 flex-col items-center justify-center p-8 text-center">
+            <div className="flex size-14 items-center justify-center rounded-[20px] bg-[#eaf4ff] text-[#007BFF]">
+              <CalendarDays size={24} />
+            </div>
+
+            <p className="mt-4 text-sm font-black text-[#172033]">
+              {permissions.length === 0
+                ? "Belum ada catatan izin"
+                : "Catatan izin tidak ditemukan"}
+            </p>
+
+            <p className="mt-1 max-w-sm text-xs leading-5 text-[#8291a4]">
+              {permissions.length === 0
+                ? "Izin tidak masuk atau izin terlambat yang dicatat admin akan muncul di sini."
+                : "Coba ubah kata pencarian, tanggal, atau urutan data."}
+            </p>
+
+            {hasPermissionFilter && (
+              <button
+                type="button"
+                onClick={resetPermissionFilter}
+                className="mt-5 inline-flex h-10 items-center gap-2 rounded-xl bg-[#007BFF] px-4 text-xs font-black text-white transition hover:bg-[#006ee6]"
+              >
+                <RotateCcw size={14} />
+                Reset Filter
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid gap-3 p-5 sm:p-6 md:grid-cols-2 xl:grid-cols-3">
+            {filteredPermissions.map((permission) => (
+              <article
+                key={permission.id}
+                className="rounded-[22px] border border-[#e5edf5] bg-[#f9fbfd] p-5"
+              >
+                {/* HEADER */}
+
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span
+                      className={[
+                        "inline-flex rounded-full px-3 py-1.5 text-[9px] font-black",
+                        permission.type === "late"
+                          ? "bg-[#fff7e5] text-[#b77900]"
+                          : "bg-[#eaf4ff] text-[#007BFF]",
+                      ].join(" ")}
+                    >
+                      {getPermissionTypeLabel(permission.type)}
+                    </span>
+
+                    <p className="mt-3 truncate text-sm font-black text-[#172033]">
+                      {permission.employeeName}
+                    </p>
+
+                    <p className="mt-1 text-xs font-semibold text-[#8291a4]">
+                      {permission.employeeCode} · {permission.department}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditPermission(permission)}
+                      className="flex size-9 items-center justify-center rounded-xl border border-[#dce6f1] bg-white text-[#64748b] transition hover:border-[#007BFF] hover:bg-[#eaf4ff] hover:text-[#007BFF]"
+                      title="Edit izin"
+                    >
+                      <Pencil size={14} />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={deletingPermissionId === permission.id}
+                      onClick={() => void handleDeletePermission(permission)}
+                      className="flex size-9 items-center justify-center rounded-xl border border-[#ffd7d7] bg-white text-[#ef4444] transition hover:bg-[#fff0f0] disabled:cursor-not-allowed disabled:opacity-50"
+                      title="Hapus izin"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* DATE */}
+
+                <div className="mt-4 flex items-center gap-2 text-xs font-bold text-[#52657a]">
+                  <CalendarDays size={14} className="text-[#007BFF]" />
+                  {formatDateKey(permission.dateKey)}
+                </div>
+
+                {/* REASON */}
+
+                <div className="mt-4 rounded-2xl bg-white p-4">
+                  <p className="text-[9px] font-black uppercase tracking-[0.12em] text-[#94a3b8]">
+                    Alasan
+                  </p>
+
+                  <p className="mt-2 text-xs font-semibold leading-5 text-[#52657a]">
+                    {permission.reason}
+                  </p>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* ===================================================== */}
       {/* TABLE */}
@@ -656,6 +1255,12 @@ export default function AttendancePage() {
                 const lateMinutes = getLateMinutes(item);
 
                 const earlyCheckout = item.checkOutStatus === "early";
+
+                const hasLatePermission =
+                  late &&
+                  latePermissionKeys.has(
+                    getPermissionMatchKey(item.employeeId, item.dateKey),
+                  );
 
                 return (
                   <tr
@@ -789,8 +1394,17 @@ export default function AttendancePage() {
                         )}
 
                         {late && (
-                          <span className="inline-flex rounded-full bg-[#fff7e5] px-3 py-1.5 text-[10px] font-black text-[#b77900]">
-                            TERLAMBAT
+                          <span
+                            className={[
+                              "inline-flex rounded-full px-3 py-1.5 text-[10px] font-black",
+                              hasLatePermission
+                                ? "bg-[#eaf4ff] text-[#007BFF]"
+                                : "bg-[#fff7e5] text-[#b77900]",
+                            ].join(" ")}
+                          >
+                            {hasLatePermission
+                              ? "TERLAMBAT BERIZIN"
+                              : "TERLAMBAT"}
                           </span>
                         )}
 
@@ -836,6 +1450,12 @@ export default function AttendancePage() {
 
             const earlyCheckout = item.checkOutStatus === "early";
 
+            const hasLatePermission =
+              late &&
+              latePermissionKeys.has(
+                getPermissionMatchKey(item.employeeId, item.dateKey),
+              );
+
             return (
               <article key={item.id} className="p-5">
                 {/* EMPLOYEE */}
@@ -873,8 +1493,15 @@ export default function AttendancePage() {
                     )}
 
                     {late && (
-                      <span className="rounded-full bg-[#fff7e5] px-2.5 py-1 text-[9px] font-black text-[#b77900]">
-                        TERLAMBAT
+                      <span
+                        className={[
+                          "rounded-full px-2.5 py-1 text-[9px] font-black",
+                          hasLatePermission
+                            ? "bg-[#eaf4ff] text-[#007BFF]"
+                            : "bg-[#fff7e5] text-[#b77900]",
+                        ].join(" ")}
+                      >
+                        {hasLatePermission ? "TERLAMBAT BERIZIN" : "TERLAMBAT"}
                       </span>
                     )}
 
@@ -1054,6 +1681,182 @@ export default function AttendancePage() {
           </div>
         )}
       </section>
+      {/* ===================================================== */}
+      {/* CREATE / EDIT PERMISSION MODAL */}
+      {/* ===================================================== */}
+
+      {permissionModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-[#0d2f53]/60 p-0 backdrop-blur-sm sm:items-center sm:p-5">
+          <div className="max-h-[92vh] w-full overflow-y-auto rounded-t-[30px] bg-white p-6 shadow-2xl sm:max-w-lg sm:rounded-[30px] sm:p-7">
+            {/* HEADER */}
+
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#007BFF]">
+                  Attendance
+                </p>
+
+                <h2 className="mt-1 text-xl font-black tracking-[-0.03em] text-[#172033]">
+                  {editingPermission ? "Edit Izin" : "Catat Izin"}
+                </h2>
+
+                <p className="mt-1 text-xs leading-5 text-[#8291a4]">
+                  Catat izin tidak masuk atau keterlambatan karyawan.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingPermission}
+                onClick={closePermissionModal}
+                className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-[#f1f5f9] text-[#64748b] transition hover:bg-[#eaf4ff] hover:text-[#007BFF] disabled:opacity-50"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handlePermissionSubmit} className="mt-6 space-y-4">
+              {/* EMPLOYEE */}
+
+              <label className="block">
+                <span className="mb-2 block text-xs font-black text-[#52657a]">
+                  Karyawan
+                </span>
+
+                <select
+                  value={permissionForm.employeeId}
+                  onChange={(event) => {
+                    setPermissionForm((current) => ({
+                      ...current,
+
+                      employeeId: event.target.value,
+                    }));
+
+                    setPermissionFormError("");
+                  }}
+                  disabled={savingPermission}
+                  className="h-12 w-full rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 text-sm font-semibold text-[#172033] outline-none transition focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10 disabled:opacity-60"
+                >
+                  <option value="">Pilih karyawan</option>
+
+                  {activeEmployees.map((employee) => (
+                    <option key={employee.id} value={employee.id}>
+                      {employee.employeeCode} - {employee.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {/* TYPE */}
+
+              <label className="block">
+                <span className="mb-2 block text-xs font-black text-[#52657a]">
+                  Jenis Izin
+                </span>
+
+                <select
+                  value={permissionForm.type}
+                  onChange={(event) =>
+                    setPermissionForm((current) => ({
+                      ...current,
+
+                      type: event.target.value as AttendancePermissionType,
+                    }))
+                  }
+                  disabled={savingPermission}
+                  className="h-12 w-full rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 text-sm font-semibold text-[#172033] outline-none transition focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10 disabled:opacity-60"
+                >
+                  <option value="absent">Izin Tidak Masuk</option>
+
+                  <option value="late">Izin Terlambat</option>
+                </select>
+              </label>
+
+              {/* DATE */}
+
+              <label className="block">
+                <span className="mb-2 block text-xs font-black text-[#52657a]">
+                  Tanggal
+                </span>
+
+                <input
+                  type="date"
+                  value={permissionForm.dateKey}
+                  onChange={(event) =>
+                    setPermissionForm((current) => ({
+                      ...current,
+
+                      dateKey: event.target.value,
+                    }))
+                  }
+                  disabled={savingPermission}
+                  className="h-12 w-full rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 text-sm font-semibold text-[#172033] outline-none transition focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10 disabled:opacity-60"
+                />
+              </label>
+
+              {/* REASON */}
+
+              <label className="block">
+                <span className="mb-2 block text-xs font-black text-[#52657a]">
+                  Alasan
+                </span>
+
+                <textarea
+                  value={permissionForm.reason}
+                  onChange={(event) => {
+                    setPermissionForm((current) => ({
+                      ...current,
+
+                      reason: event.target.value,
+                    }));
+
+                    setPermissionFormError("");
+                  }}
+                  disabled={savingPermission}
+                  rows={3}
+                  placeholder="Contoh: Keperluan keluarga"
+                  className="w-full resize-none rounded-2xl border border-[#dce6f1] bg-[#f7fafd] px-4 py-3 text-sm font-semibold leading-6 text-[#172033] outline-none transition placeholder:text-[#94a3b8] focus:border-[#007BFF] focus:bg-white focus:ring-4 focus:ring-[#007BFF]/10 disabled:opacity-60"
+                />
+              </label>
+
+              {/* ERROR */}
+
+              {permissionFormError && (
+                <div className="flex items-start gap-3 rounded-2xl border border-[#ffd5d5] bg-[#fff0f0] px-4 py-3 text-xs font-bold text-[#d92d20]">
+                  <CircleAlert size={16} className="mt-0.5 shrink-0" />
+
+                  {permissionFormError}
+                </div>
+              )}
+
+              {/* ACTION */}
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={savingPermission}
+                  onClick={closePermissionModal}
+                  className="h-12 flex-1 rounded-2xl border border-[#dce6f1] bg-white text-sm font-bold text-[#64748b] transition hover:bg-[#f7fafd] disabled:opacity-50"
+                >
+                  Batal
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={savingPermission}
+                  className="h-12 flex-1 rounded-2xl bg-[#007BFF] text-sm font-black text-white transition hover:bg-[#006ee6] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {savingPermission
+                    ? "Menyimpan..."
+                    : editingPermission
+                      ? "Simpan Perubahan"
+                      : "Simpan Izin"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
