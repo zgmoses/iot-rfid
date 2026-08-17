@@ -22,6 +22,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -383,6 +384,8 @@ export default function AttendancePage() {
 
   const [loading, setLoading] = useState(true);
 
+  const attendanceRequestRunningRef = useRef(false);
+
   const [permissionLoading, setPermissionLoading] = useState(true);
 
   const [search, setSearch] = useState("");
@@ -412,25 +415,58 @@ export default function AttendancePage() {
     string | null
   >(null);
 
+  const [deletePermissionTarget, setDeletePermissionTarget] =
+    useState<AttendancePermission | null>(null);
+
+  const [deletePermissionError, setDeletePermissionError] = useState("");
+
   const todayKey = getTodayKey();
 
   // ==========================================================
   // LOAD ATTENDANCE
   // ==========================================================
 
-  const loadAttendance = useCallback(async () => {
+  const loadAttendance = useCallback(async (silent = false) => {
+    if (attendanceRequestRunningRef.current) {
+      return;
+    }
+
+    attendanceRequestRunningRef.current = true;
+
     try {
       const response = await fetch("/api/attendance", {
         cache: "no-store",
+
+        headers: {
+          Accept: "application/json",
+        },
       });
+
+      if (!response.ok) {
+        throw new Error(`Attendance API error: ${response.status}`);
+      }
 
       const data = await response.json();
 
-      setAttendance(data.attendance ?? []);
+      setAttendance(Array.isArray(data.attendance) ? data.attendance : []);
     } catch (error) {
-      console.error("[ATTENDANCE]", error);
+      /*
+       * Polling background tidak perlu membuat
+       * Next.js dev overlay merah saat Turbopack
+       * sedang HMR/recompile.
+       *
+       * Initial request tetap dicatat agar
+       * error asli masih terlihat saat debugging.
+       */
+      if (!silent) {
+        console.warn("[ATTENDANCE] Gagal mengambil data:", error);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
+
+      attendanceRequestRunningRef.current = false;
     }
   }, []);
 
@@ -485,13 +521,47 @@ export default function AttendancePage() {
   // ==========================================================
 
   useEffect(() => {
-    void loadAttendance();
+    let cancelled = false;
 
-    const interval = window.setInterval(() => {
-      void loadAttendance();
-    }, 3000);
+    let timer: number | null = null;
 
-    return () => window.clearInterval(interval);
+    const scheduleNext = () => {
+      if (cancelled) {
+        return;
+      }
+
+      timer = window.setTimeout(async () => {
+        /*
+         * Jangan polling ketika tab/browser
+         * sedang tidak aktif.
+         */
+        if (document.visibilityState === "visible") {
+          await loadAttendance(true);
+        }
+
+        scheduleNext();
+      }, 5000);
+    };
+
+    const start = async () => {
+      /*
+       * Load pertama:
+       * tampilkan state loading normal.
+       */
+      await loadAttendance(false);
+
+      scheduleNext();
+    };
+
+    void start();
+
+    return () => {
+      cancelled = true;
+
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
   }, [loadAttendance]);
 
   // ==========================================================
@@ -813,22 +883,38 @@ export default function AttendancePage() {
   // DELETE PERMISSION
   // ==========================================================
 
-  async function handleDeletePermission(permission: AttendancePermission) {
-    const confirmed = window.confirm(
-      `Hapus catatan ${getPermissionTypeLabel(
-        permission.type,
-      ).toLowerCase()} milik ${permission.employeeName}?`,
-    );
+  function openDeletePermissionConfirmation(permission: AttendancePermission) {
+    setDeletePermissionTarget(permission);
 
-    if (!confirmed) {
+    setDeletePermissionError("");
+  }
+
+  // ==========================================================
+
+  function closeDeletePermissionConfirmation() {
+    if (deletingPermissionId) {
       return;
     }
 
-    setDeletingPermissionId(permission.id);
+    setDeletePermissionTarget(null);
+
+    setDeletePermissionError("");
+  }
+
+  // ==========================================================
+
+  async function confirmDeletePermission() {
+    if (!deletePermissionTarget || deletingPermissionId) {
+      return;
+    }
+
+    setDeletingPermissionId(deletePermissionTarget.id);
+
+    setDeletePermissionError("");
 
     try {
       const response = await fetch(
-        `/api/attendance/permissions/${permission.id}`,
+        `/api/attendance/permissions/${deletePermissionTarget.id}`,
         {
           method: "DELETE",
         },
@@ -840,9 +926,11 @@ export default function AttendancePage() {
         throw new Error(data.message ?? "Gagal menghapus izin.");
       }
 
+      setDeletePermissionTarget(null);
+
       await loadPermissions();
     } catch (error) {
-      window.alert(
+      setDeletePermissionError(
         error instanceof Error ? error.message : "Gagal menghapus izin.",
       );
     } finally {
@@ -1098,7 +1186,9 @@ export default function AttendancePage() {
                     <button
                       type="button"
                       disabled={deletingPermissionId === permission.id}
-                      onClick={() => void handleDeletePermission(permission)}
+                      onClick={() =>
+                        openDeletePermissionConfirmation(permission)
+                      }
                       className="flex size-9 items-center justify-center rounded-xl border border-[#ffd7d7] bg-white text-[#ef4444] transition hover:bg-[#fff0f0] disabled:cursor-not-allowed disabled:opacity-50"
                       title="Hapus izin"
                     >
@@ -1854,6 +1944,110 @@ export default function AttendancePage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* ===================================================== */}
+      {/* DELETE PERMISSION MODAL */}
+      {/* ===================================================== */}
+
+      {deletePermissionTarget && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-[#0d2f53]/60 p-5 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-[28px] bg-white p-6 shadow-2xl sm:p-7">
+            {/* ICON */}
+
+            <div className="flex size-14 items-center justify-center rounded-[20px] bg-[#fff0f0] text-[#ef4444]">
+              <Trash2 size={22} />
+            </div>
+
+            {/* TITLE */}
+
+            <h2 className="mt-5 text-xl font-black tracking-[-0.03em] text-[#172033]">
+              Hapus catatan izin?
+            </h2>
+
+            {/* DESCRIPTION */}
+
+            <p className="mt-2 text-sm leading-6 text-[#64748b]">
+              Catatan izin milik{" "}
+              <span className="font-black text-[#172033]">
+                {deletePermissionTarget.employeeName}
+              </span>{" "}
+              pada tanggal{" "}
+              <span className="font-black text-[#172033]">
+                {formatDateKey(deletePermissionTarget.dateKey)}
+              </span>{" "}
+              akan dihapus dari sistem.
+            </p>
+
+            {/* PERMISSION INFO */}
+
+            <div className="mt-4 rounded-2xl border border-[#e5edf5] bg-[#f7fafd] p-4">
+              <div className="flex items-start gap-3">
+                <CalendarDays
+                  size={17}
+                  className="mt-0.5 shrink-0 text-[#007BFF]"
+                />
+
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-[#334155]">
+                    {getPermissionTypeLabel(deletePermissionTarget.type)}
+                  </p>
+
+                  <p className="mt-1 text-xs font-semibold leading-5 text-[#8291a4]">
+                    {deletePermissionTarget.reason}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* ERROR */}
+
+            {deletePermissionError && (
+              <div className="mt-4 flex items-start gap-3 rounded-2xl border border-[#ffd5d5] bg-[#fff0f0] p-4">
+                <CircleAlert
+                  size={17}
+                  className="mt-0.5 shrink-0 text-[#ef4444]"
+                />
+
+                <p className="text-xs font-bold leading-5 text-[#d92d20]">
+                  {deletePermissionError}
+                </p>
+              </div>
+            )}
+
+            {/* ACTIONS */}
+
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              {/* CANCEL */}
+
+              <button
+                type="button"
+                disabled={deletingPermissionId !== null}
+                onClick={closeDeletePermissionConfirmation}
+                className="flex h-12 items-center justify-center rounded-2xl border border-[#dce6f1] bg-white text-sm font-bold text-[#64748b] transition hover:bg-[#f7fafd] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Batal
+              </button>
+
+              {/* DELETE */}
+
+              <button
+                type="button"
+                disabled={deletingPermissionId !== null}
+                onClick={() => void confirmDeletePermission()}
+                className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#ef4444] text-sm font-bold text-white transition hover:bg-[#dc2626] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {deletingPermissionId ? (
+                  <>Menghapus...</>
+                ) : (
+                  <>
+                    <Trash2 size={15} />
+                    Hapus
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
